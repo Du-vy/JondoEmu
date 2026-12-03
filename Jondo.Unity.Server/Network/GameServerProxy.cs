@@ -166,7 +166,7 @@ namespace Jondo.Unity.Server.Network
             }
             if (!SessionRegistry.Register(session))
             {
-                Console.WriteLine($"[Game Server] Rejected game connection: the {Jondo.Unity.Launcher.Contract.ClientesEnTotal}-client limit is reached.");
+                Console.WriteLine($"[Game Server] Rejected game connection: the {Math.Max(1, ServerSettings.Current.MaxPlayers)}-client limit is reached.");
                 return;
             }
             // A place in the registry is the server's capacity: it is not kept without a ticket.

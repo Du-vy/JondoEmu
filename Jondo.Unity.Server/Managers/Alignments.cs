@@ -313,6 +313,9 @@ namespace Jondo.Unity.Server.Managers
         /// <summary>For the tests: forget what was read.</summary>
         internal static void Forget(long characterId) => _known.TryRemove(characterId, out _);
 
+        /// <summary>Forgets every alignment read: the bots' wipe has just deleted their rows.</summary>
+        internal static void ForgetAll() => _known.Clear();
+
         private static void EnsureTable(SqliteConnection connection)
         {
             if (_tableReady) return;

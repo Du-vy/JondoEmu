@@ -57,6 +57,45 @@ namespace Jondo.Unity.Server.Managers
             return known;
         }
 
+        /// <summary>
+        /// Every ordinary zaap known at once, for a simulated player: it is born with a past and
+        /// must be able to reach the zone of its level, not walk the world from Astrub.
+        /// </summary>
+        internal static int DiscoverAll(long characterId)
+        {
+            if (characterId <= 0 || !ServerSettings.Current.RequireZaapDiscovery) return 0;
+            var maps = Interactives.Waypoints
+                .Where(waypoint => waypoint.Activated && HasTravelZaap(waypoint.MapId))
+                .Select(waypoint => waypoint.MapId)
+                .Distinct()
+                .ToList();
+            if (maps.Count == 0) return 0;
+            try
+            {
+                using var connection = new SqliteConnection(DatabaseManager.WorldConnectionString);
+                connection.Open();
+                using var transaction = connection.BeginTransaction();
+                int added = 0;
+                foreach (long mapId in maps)
+                {
+                    using var command = connection.CreateCommand();
+                    command.Transaction = transaction;
+                    command.CommandText = "INSERT OR IGNORE INTO CharacterZaapDiscoveries (CharacterId, MapId) " +
+                                          "SELECT Id, $map FROM Characters WHERE Id = $character;";
+                    command.Parameters.AddWithValue("$character", characterId);
+                    command.Parameters.AddWithValue("$map", mapId);
+                    added += command.ExecuteNonQuery();
+                }
+                transaction.Commit();
+                return added;
+            }
+            catch (SqliteException ex)
+            {
+                Console.WriteLine($"[Zaap] Could not open every zaap to character {characterId}: {ex.Message}");
+                return 0;
+            }
+        }
+
         internal static bool Discover(long characterId, long mapId)
         {
             if (characterId <= 0 || Interactives.WaypointOf(mapId) is not { Activated: true } ||

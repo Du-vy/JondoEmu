@@ -99,6 +99,15 @@ namespace Jondo.Unity.Server.Bots
         private void JoinTheWar(int level)
         {
             _range = HomeArea.Value;
+            _atWar = false;
+            if (!ServerSettings.Current.SimulatedPlayersPvp)
+            {
+                // It keeps the city it swore to, but lowers its wings: no player may be drawn
+                // into a fight it started, and it still defends itself if somebody attacks it.
+                if (Alignments.Of(_characterId).PvpOn) Alignments.SetPvp(_characterId, false);
+                return;
+            }
+
             int side = SideOf(_number);
             if (side == Alignments.Neutral) return;
             if (!Alignments.Of(_characterId).Sworn)
@@ -119,6 +128,7 @@ namespace Jondo.Unity.Server.Bots
         /// <summary>Its wings out, with its sheet's switch (hnu), once it is in the world at war.</summary>
         private async Task WingsAsync()
         {
+            if (!ServerSettings.Current.SimulatedPlayersPvp) return;
             var alignment = Alignments.Of(_characterId);
             if (_atWar && alignment.Sworn && !alignment.PvpOn) await SendAsync("hnu", Pb.New().Var(1, 1).Build());
         }

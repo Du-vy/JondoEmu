@@ -56,9 +56,17 @@ namespace Jondo.Unity.Server.Bots
                     return;
                 }
 
+                if (session.State.CharacterLevel >= _nextZoneLevel)
+                    await RotateZoneAsync(session, stop);
+
                 await SpendCapitalAsync();
                 await ActAsync(session, stop);
-                await Task.Delay(_dice.Next(2000, 10000), stop);
+                var settings = ServerSettings.Current;
+                int fewest = Math.Clamp(Math.Min(settings.SimulatedPlayersMinPauseSeconds,
+                                                 settings.SimulatedPlayersMaxPauseSeconds), 0, 120);
+                int most = Math.Clamp(Math.Max(settings.SimulatedPlayersMinPauseSeconds,
+                                               settings.SimulatedPlayersMaxPauseSeconds), fewest, 120);
+                await Task.Delay(_dice.Next(fewest * 1000, most * 1000 + 1), stop);
             }
         }
 
@@ -69,7 +77,7 @@ namespace Jondo.Unity.Server.Bots
         private async Task ActAsync(GameSession session, CancellationToken stop)
         {
             // A queue waited in long enough is left, as a player gives up on it.
-            if (_queuedSince is DateTime since && DateTime.UtcNow - since > TimeSpan.FromMinutes(6))
+            if (_queuedSince is DateTime since && DateTime.UtcNow - since > TimeSpan.FromMinutes(2))
             {
                 await SendAsync(Op.Lsi);
                 _queuedSince = null;
@@ -77,9 +85,16 @@ namespace Jondo.Unity.Server.Bots
 
             int roll = _dice.Next(100);
             bool free = _queuedSince == null;
+            bool pvp = ServerSettings.Current.SimulatedPlayersPvp;
+
             // Its outfit, now and then and after every level (SimulatedPlayer.Gear).
             if (free && await GearUpAsync(session, stop)) return;
-            if (_atWar && free)
+
+            // After an errand or a lost fight, back to the zone it hunts in.
+            if (!_atWar && _huntingSubArea > 0 && !InHuntingZone(session.State.MapId)
+                && await BackToHuntingZoneAsync(session, stop)) return;
+
+            if (_atWar && pvp && free)
             {
                 if (await FollowEncounterAsync(session, stop)) return;
                 if (await BackToTheFrontAsync(session, stop)) return;
@@ -89,10 +104,11 @@ namespace Jondo.Unity.Server.Bots
             }
             if (roll < 22 && free && await FightMonstersAsync(session, stop)) return;
             if (roll < 40 && await GatherAsync(session, stop)) return;
-            if (roll < 45 && free && await EnrolAsync()) return;
-            if (roll < 48 && free && await ChallengeAsync(session)) return;
+            if (roll < 45 && pvp && free && await EnrolAsync()) return;
+            if (roll < 48 && pvp && free && await ChallengeAsync(session)) return;
             if (roll < 68 && await ChangeMapAsync(session, stop)) return;
-            if (roll < 92) await WanderAsync(session, stop);
+            // Nothing was drawn or nothing was here: walk or move rather than stand still.
+            if (!await ChangeMapAsync(session, stop)) await WanderAsync(session, stop);
         }
 
         // ─── Walking ─────────────────────────────────────────────────────────────────────────
@@ -183,8 +199,22 @@ namespace Jondo.Unity.Server.Bots
         private async Task<bool> ChangeMapAsync(GameSession session, CancellationToken stop)
         {
             var exits = Exits.GetOrAdd(session.State.MapId, WaysOut);
-            var ways = exits.Where(w => AreaOf(w.To) == _range).ToList();
-            if (ways.Count == 0 && AreaOf(session.State.MapId) != _range) ways = exits;
+            List<(long To, int[] Cells)> ways;
+            if (_atWar)
+            {
+                // The war is fought in its area, as before.
+                ways = exits.Where(w => AreaOf(w.To) == _range).ToList();
+            }
+            else if (_huntingSubArea > 0)
+            {
+                // The zone is a subarea: walk through its maps, not through the whole area.
+                ways = exits.Where(w => SubAreaOf(w.To) == _huntingSubArea).ToList();
+            }
+            else
+            {
+                ways = exits.Where(w => AreaOf(w.To) == _range).ToList();
+            }
+            if (ways.Count == 0) ways = exits;
             if (ways.Count == 0) return false;
             return await TakeTheWayAsync(session, ways[_dice.Next(ways.Count)], stop);
         }
@@ -202,7 +232,7 @@ namespace Jondo.Unity.Server.Bots
 
             _arrived = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
             await SendAsync(Op.Jqk, Pb.New().Var(2, way.To).Build());
-            return await WithinAsync(_arrived.Task) == way.To;
+            return await WithinAsync(_arrived.Task, ArrivalPatience) == way.To;
         }
 
         /// <summary>The maps past a map's four borders, each with the border's walkable cells.</summary>
@@ -240,9 +270,12 @@ namespace Jondo.Unity.Server.Bots
             var groups = MobSpawnManager.GetMobsForMap(map)
                 .Where(g => g.Members.Count > 0 && !FightHandler.IsGroupFighting(g.MobId)
                             && g.Members.Sum(m => m.Level) <= Math.Max(12, level * 3 / 2))
+                .OrderByDescending(g => g.Members.Sum(m => m.Level))
                 .ToList();
             if (groups.Count == 0) return false;
-            var group = groups[_dice.Next(groups.Count)];
+            // The best half of what it can beat: a level 150 bot should not pick the level 10
+            // group it happens to cross when a worthwhile one is on the same map.
+            var group = groups[_dice.Next(Math.Max(1, groups.Count / 2 + groups.Count % 2))];
 
             await WalkNextToAsync(session, group.CellId, stop);
             if (session.State.MapId != map) return false;
@@ -297,6 +330,7 @@ namespace Jondo.Unity.Server.Bots
         /// </summary>
         private async Task<bool> EnrolAsync()
         {
+            if (!ServerSettings.Current.SimulatedPlayersPvp) return false;
             if (KoliseoOffers.MinutesLeft(_characterId) > 0 || KoliseoQueue.Waits(_characterId)) return false;
             int mode = _dice.Next(10) < 7 ? 0 : _dice.Next(1, 3);
             await SendAsync(Op.Lsm, Pb.New().VarIfNotZero(1, mode).Build());
@@ -317,6 +351,7 @@ namespace Jondo.Unity.Server.Bots
         /// </summary>
         private async Task<bool> ChallengeAsync(GameSession session)
         {
+            if (!ServerSettings.Current.SimulatedPlayersPvp) return false;
             var others = SessionRegistry.All()
                 .Where(s => s.IsInWorld && s.MapId == session.State.MapId && s.CharacterId != _characterId
                             && SimulatedPlayers.IsSimulated(s.AccountId) && !s.State.IsInFight)
@@ -337,6 +372,13 @@ namespace Jondo.Unity.Server.Bots
                 _queuedSince = null;
             }
             await SendAsync(Op.Hpu, Pb.New().Var(1, duel).Var(2, 1).Build());
+        }
+
+        /// <summary>A duel refused: the hpu with the id alone, which is how the client says no.</summary>
+        private async Task RefuseDuelAsync(int duel)
+        {
+            await Task.Delay(_dice.Next(500, 1500));
+            await SendAsync(Op.Hpu, Pb.New().Var(1, duel).Build());
         }
 
         // ─── Its sheet ───────────────────────────────────────────────────────────────────────

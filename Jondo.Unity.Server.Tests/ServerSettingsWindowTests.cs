@@ -69,11 +69,29 @@ public sealed class ServerSettingsWindowTests
             Find<ToggleSwitch>(window, "BotsOn").IsChecked = true;
             Assert.True(botsMax.IsEffectivelyEnabled);
             botsMax.Value = 25;
+            Find<ToggleSwitch>(window, "BotsPvp").IsChecked = false;
+            Find<ComboBox>(window, "BotsNaming").SelectedIndex = 1;
+            Find<NumericUpDown>(window, "BotsMinLevelMin").Value = 40;
+            Find<NumericUpDown>(window, "BotsMinLevelMax").Value = 90;
+            Find<NumericUpDown>(window, "BotsSessionMin").Value = 10;
+            Find<NumericUpDown>(window, "BotsSessionMax").Value = 30;
+            Find<NumericUpDown>(window, "BotsPauseMin").Value = 1;
+            Find<NumericUpDown>(window, "BotsPauseMax").Value = 5;
+            Find<NumericUpDown>(window, "MaxPlayers").Value = 800;
 
             ServerSettings? saved = null;
             view.Editor.Save(value => saved = value.Copy());
             Assert.True(saved!.SimulatedPlayers);
             Assert.Equal(25, saved.SimulatedPlayersMax);
+            Assert.False(saved.SimulatedPlayersPvp);
+            Assert.Equal(1, saved.SimulatedPlayersNamingMode);
+            Assert.Equal(40, saved.SimulatedPlayersMinLevel);
+            Assert.Equal(90, saved.SimulatedPlayersMaxLevel);
+            Assert.Equal(10, saved.SimulatedPlayersMinSessionMinutes);
+            Assert.Equal(30, saved.SimulatedPlayersMaxSessionMinutes);
+            Assert.Equal(1, saved.SimulatedPlayersMinPauseSeconds);
+            Assert.Equal(5, saved.SimulatedPlayersMaxPauseSeconds);
+            Assert.Equal(800, saved.MaxPlayers);
             Assert.False(settings.SimulatedPlayers);
         }
         finally { window.Close(); }

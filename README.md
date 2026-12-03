@@ -253,7 +253,8 @@ See [Server desktop and Linux deployment](docs/server-desktop.md) for requiremen
   | Dying costs no energy | A lost fight keeps the energy |
   | Random loot | See below |
   | Welcome message | A line in the chat on coming into the world |
-  | Simulate players | Jondobot-Xx bots of a random class, each over its own connection: they walk, fight monsters, gather, go to the Koliseo and accept every duel; how many are in varies under the maximum chosen. Three of every five go to the [cities' war](#%EF%B8%8F-cities-war) |
+  | Simulate players | Bots of a random class, each over its own connection: they walk, fight monsters, gather, go to the Koliseo and progress through hunting zones of their level. Choose their count, starting-level range, session length, pause between actions, classic or fantasy names, and whether they do PvP; they still defend themselves when attacked. Three of every five may go to the [cities' war](#%EF%B8%8F-cities-war) |
+  | Maximum players | Total game sessions, bots and people together (500 by default); bots leave a tenth free for players |
   | Server mods | Drop DLLs or unpack packages into `mods/`, set their load order, and restart. See [Server mods](docs/server-desktop.md#server-mods). |
   | Character slots | Characters per account (8 by default) |
   | Zaaps to discover | Off opens every zaap from the start |

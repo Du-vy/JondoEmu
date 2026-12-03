@@ -100,6 +100,35 @@ namespace Jondo.Unity.Server
         /// <summary>The most simulated players in the world at once; how many are in varies under it.</summary>
         public int SimulatedPlayersMax { get; set; } = 20;
 
+        /// <summary>Whether the simulated players look for other players and bots to fight on their own.</summary>
+        /// <remarks>
+        /// It does not touch their defence: a bot that is attacked, or put in a fight by the server,
+        /// plays its turns as always. What it turns off is what they start: duels between bots, the
+        /// war of the cities, aggressions and the head hunters' encounters outside the Koliseo.
+        /// </remarks>
+        public bool SimulatedPlayersPvp { get; set; } = true;
+
+        /// <summary>0 for Jondobot-Aa, Jondobot-Ab...; 1 for names drawn from syllables.</summary>
+        public int SimulatedPlayersNamingMode { get; set; }
+
+        /// <summary>The level a bot is born at, drawn between these two, both included.</summary>
+        public int SimulatedPlayersMinLevel { get; set; } = 1;
+        public int SimulatedPlayersMaxLevel { get; set; } = 200;
+
+        /// <summary>How long a bot stays in the world, drawn between these two, in minutes.</summary>
+        public int SimulatedPlayersMinSessionMinutes { get; set; } = 15;
+        public int SimulatedPlayersMaxSessionMinutes { get; set; } = 90;
+
+        /// <summary>The pause between two things a bot does, drawn between these two, in seconds.</summary>
+        public int SimulatedPlayersMinPauseSeconds { get; set; } = 2;
+        public int SimulatedPlayersMaxPauseSeconds { get; set; } = 6;
+
+        /// <summary>
+        /// The most game sessions the server admits, bots and players together. 500, the contract's
+        /// own figure, unless the operator says otherwise.
+        /// </summary>
+        public int MaxPlayers { get; set; } = Contract.ClientesEnTotal;
+
         /// <summary>Client mods to serve, in their configured load order.</summary>
         public string[] ClientMods { get; set; } = [];
 

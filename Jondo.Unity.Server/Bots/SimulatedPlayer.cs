@@ -32,9 +32,12 @@ namespace Jondo.Unity.Server.Bots
     {
         private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
+        /// <summary>How long a map change waits for its jru: a lost packet is not thirty seconds of standing still.</summary>
+        private static readonly TimeSpan ArrivalPatience = TimeSpan.FromSeconds(10);
+
         private readonly int _number;
         private readonly long _accountId;
-        private readonly string _name;
+        private string _name;
         private readonly Random _dice;
         private readonly SemaphoreSlim _writing = new(1, 1);
 
@@ -87,8 +90,13 @@ namespace Jondo.Unity.Server.Bots
                 _ = Task.Run(() => ReadAsync(stop));
 
                 if (!await EnterAsync(ticket, stop)) return;
-                // A session as players have them: a quarter of an hour to an hour and a half.
-                _leaveAt = DateTime.UtcNow + TimeSpan.FromMinutes(_dice.Next(15, 91));
+                // A session as players have them, as long as the operator asked for.
+                var settings = ServerSettings.Current;
+                int fewest = Math.Clamp(Math.Min(settings.SimulatedPlayersMinSessionMinutes,
+                                                 settings.SimulatedPlayersMaxSessionMinutes), 1, 1440);
+                int most = Math.Clamp(Math.Max(settings.SimulatedPlayersMinSessionMinutes,
+                                                settings.SimulatedPlayersMaxSessionMinutes), fewest, 1440);
+                _leaveAt = DateTime.UtcNow + TimeSpan.FromMinutes(_dice.Next(fewest, most + 1));
                 Console.WriteLine($"[Bots] {_name} is in the world.");
                 _ = Task.Run(() => HeartbeatAsync(stop));
                 await LiveAsync(stop);
@@ -190,39 +198,59 @@ namespace Jondo.Unity.Server.Bots
 
             var characters = await WithinAsync(_list.Task);
             if (characters == null) return false;
-            // Its character, or the one an earlier version made under the old name (JondoBot-001).
-            string legacy = SimulatedPlayers.LegacyNameOf(_number);
-            var mine = characters.FirstOrDefault(c => c.Name == _name || c.Name == legacy);
+
+            // Any character on the account is the bot's own: the login jondobot-NNN is used by
+            // nobody else, whatever name the character was made under (JondoBot-001, a fantasy
+            // name, or the classic one of a previous naming mode).
+            var mine = characters.FirstOrDefault();
             bool born = false;
             if (mine.Id == 0)
             {
-                _list = new TaskCompletionSource<List<(long, string)>>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _created = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
-                await SendAsync(Op.Kvz, Creation());
-                int refused = await WithinAsync(_created.Task, -1);
-                if (refused != 0)
+                for (int attempt = 0; attempt < 2 && mine.Id == 0; attempt++)
                 {
-                    Console.WriteLine($"[Bots] {_name} could not be created (reason {refused}).");
-                    return false;
+                    _name = SimulatedPlayers.NameForCharacter(_number, _dice)
+                            ?? SimulatedPlayers.NameOf(_number);
+                    _list = new TaskCompletionSource<List<(long, string)>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _created = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    await SendAsync(Op.Kvz, Creation());
+                    int refused = await WithinAsync(_created.Task, -1);
+                    if (refused != 0)
+                    {
+                        Console.WriteLine($"[Bots] {_name} could not be created (reason {refused}).");
+                        // A name the naming rule refuses or another character owns is drawn again;
+                        // anything else is not a reason to keep hammering the server.
+                        _name = SimulatedPlayers.NameOf(_number);
+                        if (attempt > 0) return false;
+                        continue;
+                    }
+                    characters = await WithinAsync(_list.Task);
+                    mine = characters?.FirstOrDefault() ?? default;
+                    if (mine.Id != 0) born = true;
                 }
-                characters = await WithinAsync(_list.Task);
-                mine = characters?.FirstOrDefault(c => c.Name == _name) ?? default;
                 if (mine.Id == 0) return false;
-                born = true;
             }
+            _name = mine.Name;
             _characterId = mine.Id;
 
-            // Born at a level drawn from the whole range, so that there is somebody for every
-            // Koliseo bracket; the capital it brings is spent in the world, as a player does.
+            // Born at a level drawn from the operator's range, so that the world has somebody for
+            // every Koliseo bracket; the capital it brings is spent in the world, as a player does.
             int level = DatabaseManager.GetCharacterById(_characterId)?.Level ?? 1;
             if (born)
             {
-                level = _dice.Next(1, 201);
+                var settings = ServerSettings.Current;
+                int fewest = Math.Clamp(Math.Min(settings.SimulatedPlayersMinLevel,
+                                                 settings.SimulatedPlayersMaxLevel), 1, 200);
+                int most = Math.Clamp(Math.Max(settings.SimulatedPlayersMinLevel,
+                                                settings.SimulatedPlayersMaxLevel), fewest, 200);
+                level = _dice.Next(fewest, most + 1);
                 DatabaseManager.SetLevelOffline(_characterId, level);
                 Console.WriteLine($"[Bots] {_name} is born at level {level}.");
             }
             JoinTheWar(level);
             RaiseTradesOffline(_characterId, level);
+            // A bot is born with a past: the zaaps are open to it, so it can reach its zone.
+            ZaapDiscoveries.DiscoverAll(_characterId);
+            PlaceInHuntingZone(level, born);
 
             // A character still in a fight is not selected: the kvd's «go on» (kwb) put it back already.
             if (!_selected.Task.IsCompleted) await SendAsync(Op.Kvw, Pb.New().Var(1, _characterId).Build());
@@ -362,8 +390,15 @@ namespace Jondo.Unity.Server.Bots
                     _fightMapComing = false;
                     break;
                 case Op.Hqc:
-                    // A duel offered to it: always yes.
-                    if (Var(payload, 2) == _characterId) _ = Task.Run(() => AcceptDuelAsync((int)Var(payload, 3)));
+                    // A duel offered to it: yes when the bots do PvP; refused when they do not.
+                    if (Var(payload, 2) == _characterId)
+                    {
+                        int duel = (int)Var(payload, 3);
+                        if (ServerSettings.Current.SimulatedPlayersPvp)
+                            _ = Task.Run(() => AcceptDuelAsync(duel));
+                        else
+                            _ = Task.Run(() => RefuseDuelAsync(duel));
+                    }
                     break;
                 case Op.Lsh:
                     // The Koliseo has found it a match: yes, after a moment.
@@ -407,6 +442,10 @@ namespace Jondo.Unity.Server.Bots
 
         /// <summary>Waits for what the reader hands over, as long as the server takes to answer.</summary>
         private static async Task<T?> WithinAsync<T>(Task<T> task, T? otherwise = default)
-            => await Task.WhenAny(task, Task.Delay(Patience)) == task ? await task : otherwise;
+            => await WithinAsync(task, Patience, otherwise);
+
+        /// <summary>The same wait, with its own patience.</summary>
+        private static async Task<T?> WithinAsync<T>(Task<T> task, TimeSpan patience, T? otherwise = default)
+            => await Task.WhenAny(task, Task.Delay(patience)) == task ? await task : otherwise;
     }
 }

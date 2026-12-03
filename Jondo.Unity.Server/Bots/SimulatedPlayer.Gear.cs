@@ -65,31 +65,42 @@ namespace Jondo.Unity.Server.Bots
 
             try
             {
-                await ErrandAsync(session, level, stop);
+                return await ErrandAsync(session, level, stop);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
                 SimulatedPlayers.Journal($"{_name}'s errand broke: {ex}");
             }
-            return true;
+            return false;
         }
 
-        private async Task ErrandAsync(GameSession session, int level, CancellationToken stop)
+        private async Task<bool> ErrandAsync(GameSession session, int level, CancellationToken stop)
         {
             var plan = PlanFor(session);
             var missing = plan.Slots.Where(s => WornIn(session, s.Key)?.Template != s.Value.Gid
                                                 && InBag(session, s.Value.Gid) == null)
                                     .ToList();
+            bool toWear = plan.Slots.Any(s => WornIn(session, s.Key)?.Template != s.Value.Gid
+                                              && InBag(session, s.Value.Gid) != null);
+            var planned = plan.Slots.Values.Select(p => p.Gid).ToHashSet();
+            bool sellable = Bag(session).Any(i => Outfitter.SlotsOf(Forgemagic.TemplateOf(i.Template)?.Type ?? -1).Count > 0
+                                                  && !planned.Contains(i.Template))
+                            || Bag(session).Any(i => i.Quantity >= 10);
             long origin = session.State.MapId;
             long kamas = session.State.Kamas;
 
             // What is on sale, bought; the rest crafted.
             var buy = missing.Where(m => CheapestOffer(EquipmentHouse, m.Value.Gid, 1, Budget(session)) != null).ToList();
-            if (buy.Count > 0) await AtCounterAsync(session, EquipmentHouse, () => BuyEachAsync(session, buy.Select(b => b.Value.Gid)), stop);
             var craft = missing.Where(m => InBag(session, m.Value.Gid) == null && RecipeManager.TryGetByResult(m.Value.Gid, out var r)
                                            && CostToBring(session, r) <= Budget(session))
                                .Take(CraftsPerErrand).ToList();
+
+            // Nothing to put on, nothing to buy, nothing to craft and nothing to sell: do not
+            // walk to Astrub to stand at a counter. This is what made bots idle for minutes.
+            if (buy.Count == 0 && craft.Count == 0 && !toWear && !sellable) return false;
+
+            if (buy.Count > 0) await AtCounterAsync(session, EquipmentHouse, () => BuyEachAsync(session, buy.Select(b => b.Value.Gid)), stop);
             if (craft.Count > 0) await CraftEachAsync(session, craft.Select(c => c.Value.Gid).ToList(), stop);
 
             await PutOnAsync(session, plan);
@@ -97,12 +108,17 @@ namespace Jondo.Unity.Server.Bots
 
             if (session.State.MapId != origin && !session.State.IsInFight)
             {
-                if (!await GoToAsync(session, origin, stop)) await GoToAsync(session, m => AreaOf(m) == _range, stop);
+                if (!await GoToAsync(session, origin, stop))
+                {
+                    if (_huntingSubArea > 0) await GoToAsync(session, m => SubAreaOf(m) == _huntingSubArea, stop);
+                    else await GoToAsync(session, m => AreaOf(m) == _range, stop);
+                }
             }
             int worn = plan.Slots.Count(s => WornIn(session, s.Key)?.Template == s.Value.Gid);
             SimulatedPlayers.Journal($"{_name} (level {level}, {MyElement}): wears {worn} of the {plan.Slots.Count} planned pieces; " +
                                      $"{buy.Count} to buy, {craft.Count} to craft, {listed} lot(s) put on sale; " +
                                      $"kamas {kamas} -> {session.State.Kamas}.");
+            return true;
         }
 
         /// <summary>

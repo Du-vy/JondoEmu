@@ -1235,6 +1235,36 @@ namespace Jondo.Unity.Server.Managers
 
         private static Random _rand = new Random();
 
+        /// <summary>A group standing on a map, as the bots' zone catalogue reads it.</summary>
+        public readonly record struct PlacedGroupLevel(int Members, int MaxLevel, int SumLevels);
+
+        /// <summary>
+        /// The groups standing on a map right now, without generating any: a map nobody has
+        /// loaded yet answers none. The zone catalogue must not turn a possible spawn into a
+        /// group by asking <see cref="GetMobsForMap"/>.
+        /// </summary>
+        public static List<PlacedGroupLevel> PlacedGroupLevels(long mapId)
+        {
+            lock (_candado)
+            {
+                if (!_mapMobs.TryGetValue(mapId, out var groups) || groups.Count == 0)
+                    return new List<PlacedGroupLevel>();
+                var levels = new List<PlacedGroupLevel>(groups.Count);
+                foreach (var group in groups)
+                {
+                    if (group.Members.Count == 0) continue;
+                    int max = 0, sum = 0;
+                    foreach (var member in group.Members)
+                    {
+                        if (member.Level > max) max = member.Level;
+                        sum += member.Level;
+                    }
+                    levels.Add(new PlacedGroupLevel(group.Members.Count, max, sum));
+                }
+                return levels;
+            }
+        }
+
         /// <summary>
         /// A map's groups, in a SEPARATE list.
         ///

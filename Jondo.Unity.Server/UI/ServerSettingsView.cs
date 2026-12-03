@@ -74,7 +74,17 @@ internal sealed class ServerSettingsView : UserControl
         welcome.TextChanged += (_, _) => { s.WelcomeMessage = welcome.Text ?? ""; Changed(); };
         var welcomeCard = Card("Welcome", CardHint("WelcomeHint"), welcome);
         var botsMax = Number("BotsMax", "BotsMaxHint", s.SimulatedPlayersMax, 1, Bots.SimulatedPlayers.Most, 5, "", v => s.SimulatedPlayersMax = (int)v);
-        var bots = Card("Bots", Toggle("BotsOn", "BotsOnHint", s.SimulatedPlayers, v => { s.SimulatedPlayers = v; botsMax.IsEnabled = v; }), botsMax);
+        var botsPvp = Toggle("BotsPvp", "BotsPvpHint", s.SimulatedPlayersPvp, v => s.SimulatedPlayersPvp = v);
+        var naming = Naming();
+        var botLevels = Range("BotsMinLevel", "BotsMinLevelHint", s.SimulatedPlayersMinLevel, s.SimulatedPlayersMaxLevel,
+            1, 200, 1, "", (lo, hi) => { s.SimulatedPlayersMinLevel = (int)lo; s.SimulatedPlayersMaxLevel = (int)hi; });
+        var session = Range("BotsSession", "BotsSessionHint", s.SimulatedPlayersMinSessionMinutes, s.SimulatedPlayersMaxSessionMinutes,
+            1, 1440, 5, "min", (lo, hi) => { s.SimulatedPlayersMinSessionMinutes = (int)lo; s.SimulatedPlayersMaxSessionMinutes = (int)hi; });
+        var pause = Range("BotsPause", "BotsPauseHint", s.SimulatedPlayersMinPauseSeconds, s.SimulatedPlayersMaxPauseSeconds,
+            0, 120, 1, "s", (lo, hi) => { s.SimulatedPlayersMinPauseSeconds = (int)lo; s.SimulatedPlayersMaxPauseSeconds = (int)hi; });
+        var wipe = WipeBots();
+        var bots = Card("Bots", Toggle("BotsOn", "BotsOnHint", s.SimulatedPlayers, v => { s.SimulatedPlayers = v; botsMax.IsEnabled = v; }),
+            botsMax, botsPvp, naming, botLevels, session, pause, wipe);
         botsMax.IsEnabled = s.SimulatedPlayers;
         var chance = Number("Chance", "ChanceHint", (decimal)Math.Clamp(double.IsFinite(s.RandomLootChancePercent) ? s.RandomLootChancePercent : 10, 0, 100),
             0, 100, 1, "%", v => s.RandomLootChancePercent = (double)v, 2);
@@ -88,6 +98,7 @@ internal sealed class ServerSettingsView : UserControl
             Number("RaidMin", "RaidMinHint", s.RaidMinPlayers, 0, 16, 1, "", v => s.RaidMinPlayers = (int)v),
             Number("Matchmaking", "MatchmakingHint", s.MatchmakingGroupSize, 0, 4, 1, "", v => s.MatchmakingGroupSize = (int)v));
         var world = Card("World",
+            Number("MaxPlayers", "MaxPlayersHint", s.MaxPlayers, 1, 10000, 50, "", v => s.MaxPlayers = (int)v),
             Number("CharacterSlots", "CharacterSlotsHint", s.CharacterSlots, 1, 20, 1, "", v => s.CharacterSlots = (int)v),
             Toggle("RequireZaap", "RequireZaapHint", s.RequireZaapDiscovery, v => s.RequireZaapDiscovery = v));
         foreach (var card in new[] { rates, lootCard, characters, conquests, raids, bots, welcomeCard, startingBonuses, world })
@@ -220,6 +231,97 @@ internal sealed class ServerSettingsView : UserControl
             (RandomLoot.Rarity.Perfect, "Perfect", LauncherPalette.PurpleBorder),
         }) Add(key, RandomLoot.Odds.First(o => o.Rarity == rarity).Percent, color);
         return table;
+    }
+
+    /// <summary>The two bots' naming systems: the classic Jondobot-Aa or syllable-drawn names.</summary>
+    private Control Naming()
+    {
+        Editor.Edited.SimulatedPlayersNamingMode = Math.Clamp(Editor.Edited.SimulatedPlayersNamingMode, 0, 1);
+        var box = new ComboBox
+        {
+            Name = "BotsNaming", Width = 220,
+            ItemsSource = new[] { T("NamingClassic"), T("NamingRandom") },
+            SelectedIndex = Editor.Edited.SimulatedPlayersNamingMode,
+        };
+        box.SelectionChanged += (_, _) =>
+        {
+            Editor.Edited.SimulatedPlayersNamingMode = box.SelectedIndex == 1 ? 1 : 0;
+            Changed();
+        };
+        return Row("BotsNaming", "BotsNamingHint", box);
+    }
+
+    /// <summary>Two numbers that are a range: the first never passes the second.</summary>
+    private Control Range(string label, string hint, decimal firstValue, decimal secondValue,
+        decimal min, decimal max, decimal step, string unit, Action<decimal, decimal> set)
+    {
+        decimal lo = Math.Clamp(firstValue, min, max);
+        decimal hi = Math.Clamp(secondValue, min, max);
+        if (lo > hi) hi = lo;
+
+        NumericUpDown One(decimal value, string name)
+        {
+            var number = new NumericUpDown
+            {
+                Name = name, Minimum = min, Maximum = max, Increment = step, Value = value,
+                FormatString = "0", Width = 104, NumberFormat = Culture.NumberFormat,
+            };
+            number.Text = number.Value.Value.ToString(Culture.NumberFormat);
+            _numbers.Add(number);
+            return number;
+        }
+
+        var first = One(lo, label + "Min");
+        var second = One(hi, label + "Max");
+        set(first.Value ?? lo, second.Value ?? hi);
+        bool guarding = false;
+        void Publish()
+        {
+            if (guarding) return;
+            guarding = true;
+            if (first.Value is decimal a && second.Value is decimal b && a > b) second.Value = a;
+            set(first.Value ?? min, second.Value ?? max);
+            guarding = false;
+            Changed();
+        }
+        first.ValueChanged += (_, _) => Publish();
+        second.ValueChanged += (_, _) => Publish();
+        first.PropertyChanged += (_, e) => { if (e.Property == NumericUpDown.TextProperty) Changed(); };
+        second.PropertyChanged += (_, e) => { if (e.Property == NumericUpDown.TextProperty) Changed(); };
+
+        var input = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        input.Children.Add(first);
+        input.Children.Add(ServerTheme.Text("–", 12, LauncherPalette.MutedGold));
+        input.Children.Add(second);
+        if (unit.Length > 0) input.Children.Add(ServerTheme.Text(unit, 12, LauncherPalette.MutedGold));
+        return Row(label, hint, input);
+    }
+
+    /// <summary>The button that deletes every bot account and character, and what it says after.</summary>
+    private Control WipeBots()
+    {
+        var status = ServerTheme.Text("", 12, LauncherPalette.MutedGold);
+        status.TextWrapping = TextWrapping.Wrap;
+        var button = ServerTheme.Button(T("BotsWipe"), () => _ = WipeBotsAsync(status), LauncherPalette.Red);
+        button.Name = "BotsWipe";
+        var stack = new StackPanel { Spacing = 4, Margin = new Thickness(0, 6, 0, 0) };
+        stack.Children.Add(button);
+        stack.Children.Add(status);
+        return stack;
+    }
+
+    private async Task WipeBotsAsync(TextBlock status)
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner) return;
+        if (!await ServerTheme.Confirm(owner, T("BotsWipeAsk"), T("BotsWipeYes"), T("Cancel"))) return;
+        try
+        {
+            var (accounts, characters) = await Task.Run(Bots.SimulatedPlayers.DeleteAll);
+            status.Text = accounts == 0 && characters == 0
+                ? T("BotsWipeNone")
+                : string.Format(T("BotsWipeDone"), characters, accounts);
+        }
+        catch (Exception ex) { status.Text = T("BotsWipeError") + ex.Message; }
     }
 
     private void Changed() => _actions?.Refresh();

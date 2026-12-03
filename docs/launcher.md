@@ -197,7 +197,7 @@ The profile and per-address launch limits are eight:
 - `MainWindow` refuses a ninth profile;
 - the server's `ClientLaunchRegistry` refuses a ninth active launch per address and a duplicate active account.
 
-`SessionRegistry` separately enforces the server-wide game-session capacity (`Contract.ClientesEnTotal`).
+`SessionRegistry` separately enforces the server-wide game-session capacity (`ServerSettings.MaxPlayers`, 500 by default).
 
 The profile list and active connection list are different. A profile survives launcher restarts;
 an active launch exists while its Dofus process runs; a game session exists while its game socket

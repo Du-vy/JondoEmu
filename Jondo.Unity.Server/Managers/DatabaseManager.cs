@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 using Google.Protobuf;
 using Jondo.Unity.Protocol.Messages;
@@ -2486,6 +2487,182 @@ namespace Jondo.Unity.Server
                 return "";
             }
         }
+
+        /// <summary>
+        /// Deletes every simulated player: the accounts named jondobot-NNN from auth.db, their
+        /// characters from world.db, and every row those characters or accounts own.
+        /// </summary>
+        /// <remarks>
+        /// The schema is read for the tables with a CharacterId or an AccountId column, so a table
+        /// added later is emptied without a line here; the market, the hunts and the contacts have
+        /// their own columns and are named. Nothing is retired and no real account is touched.
+        /// </remarks>
+        public static (int Accounts, int Characters) DeleteAllSimulatedPlayers()
+        {
+            var accounts = new List<long>();
+            var characters = new List<long>();
+
+            try
+            {
+                using var auth = new SqliteConnection(AuthConnectionString);
+                auth.Open();
+                using var command = auth.CreateCommand();
+                command.CommandText = "SELECT Id FROM Accounts WHERE LOWER(Login) LIKE 'jondobot-%';";
+                using var reader = command.ExecuteReader();
+                while (reader.Read()) accounts.Add(reader.GetInt64(0));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[DatabaseManager] Could not read the bots' accounts: {ex.Message}");
+                return (0, 0);
+            }
+
+            try
+            {
+                using var world = new SqliteConnection(WorldConnectionString);
+                world.Open();
+
+                // The characters of those accounts, whatever their names.
+                foreach (var chunk in Chunks(accounts, 400))
+                {
+                    using var command = world.CreateCommand();
+                    command.CommandText = "SELECT Id FROM Characters WHERE AccountId IN (" + Placeholders(chunk.Count) + ");";
+                    for (int i = 0; i < chunk.Count; i++) command.Parameters.AddWithValue("$p" + i, chunk[i]);
+                    using var reader = command.ExecuteReader();
+                    while (reader.Read()) characters.Add(reader.GetInt64(0));
+                }
+
+                // And the ones an older naming left behind: their account joins the wipe too.
+                using (var command = world.CreateCommand())
+                {
+                    command.CommandText = "SELECT Id, AccountId FROM Characters " +
+                                          "WHERE Name LIKE 'Jondobot-%' OR Name LIKE 'JondoBot-%';";
+                    using var reader = command.ExecuteReader();
+                    while (reader.Read())
+                    {
+                        characters.Add(reader.GetInt64(0));
+                        long account = reader.GetInt64(1);
+                        if (!accounts.Contains(account)) accounts.Add(account);
+                    }
+                }
+
+                characters = characters.Distinct().ToList();
+                accounts = accounts.Distinct().ToList();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[DatabaseManager] Could not read the bots' characters: {ex.Message}");
+                return (0, 0);
+            }
+
+            if (accounts.Count == 0 && characters.Count == 0) return (0, 0);
+
+            try
+            {
+                using var world = new SqliteConnection(WorldConnectionString);
+                world.Open();
+                using var transaction = world.BeginTransaction();
+
+                void DeleteIds(string table, string column, IReadOnlyList<long> ids)
+                {
+                    foreach (var chunk in Chunks(ids, 400))
+                    {
+                        var command = world.CreateCommand();
+                        command.Transaction = transaction;
+                        // The table and column come from sqlite_master or from the constants below.
+                        command.CommandText = $"DELETE FROM \"{table}\" WHERE \"{column}\" IN (" +
+                                              Placeholders(chunk.Count) + ");";
+                        for (int i = 0; i < chunk.Count; i++) command.Parameters.AddWithValue("$p" + i, chunk[i]);
+                        try { command.ExecuteNonQuery(); }
+                        catch (SqliteException ex)
+                        {
+                            Console.WriteLine($"[DatabaseManager] Could not empty {table}.{column}: {ex.Message}");
+                        }
+                    }
+                }
+
+                // Every table the schema keys by character, then by account: the item bag, the
+                // jobs, the quests, the bank, the cosmetics and the rest.
+                foreach (string table in TablesKeyedByCharacter(world, transaction))
+                    DeleteIds(table, "CharacterId", characters);
+                foreach (string table in TablesKeyedByAccount(world, transaction))
+                    DeleteIds(table, "AccountId", accounts);
+
+                // The marketplace's two sides, and the hunts, which name a hunter and a target.
+                DeleteIds("MarketplaceListings", "SellerCharacterId", characters);
+                DeleteIds("MarketplaceListings", "SellerAccountId", accounts);
+                DeleteIds("MarketplaceSales", "SellerAccountId", accounts);
+                DeleteIds("MarketplaceSales", "BuyerCharacterId", characters);
+                DeleteIds("MarketplaceHistory", "SellerAccountId", accounts);
+                DeleteIds("MarketplaceSystemPurchaseQuota", "BuyerCharacterId", characters);
+                DeleteIds("MarketplaceSystemPurchaseQuota", "SellerAccountId", accounts);
+                DeleteIds("HeadHuntOrders", "Hunter", characters);
+                DeleteIds("HeadHuntOrders", "Target", characters);
+                DeleteIds("AnkamaFriendships", "AccountId", accounts);
+                DeleteIds("AnkamaFriendships", "FriendId", accounts);
+                DeleteIds("AnkamaFriendInvites", "InviterId", accounts);
+                DeleteIds("AnkamaFriendInvites", "RecipientId", accounts);
+                DeleteIds("AccountContacts", "OtherId", accounts);
+
+                // The characters themselves, by both roads.
+                DeleteIds("Characters", "Id", characters);
+                DeleteIds("Characters", "AccountId", accounts);
+
+                transaction.Commit();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[DatabaseManager] Could not delete the bots' world rows: {ex.Message}");
+                return (0, 0);
+            }
+
+            try
+            {
+                using var auth = new SqliteConnection(AuthConnectionString);
+                auth.Open();
+                using var transaction = auth.BeginTransaction();
+                foreach (var chunk in Chunks(accounts, 400))
+                {
+                    var command = auth.CreateCommand();
+                    command.Transaction = transaction;
+                    command.CommandText = "DELETE FROM Accounts WHERE Id IN (" + Placeholders(chunk.Count) + ");";
+                    for (int i = 0; i < chunk.Count; i++) command.Parameters.AddWithValue("$p" + i, chunk[i]);
+                    command.ExecuteNonQuery();
+                }
+                transaction.Commit();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[DatabaseManager] Could not delete the bots' accounts: {ex.Message}");
+                return (0, characters.Count);
+            }
+
+            Console.WriteLine($"[DatabaseManager] Deleted {characters.Count} simulated character(s) and " +
+                              $"{accounts.Count} account(s).");
+            return (accounts.Count, characters.Count);
+        }
+
+        /// <summary>The tables of the schema with an AccountId column.</summary>
+        private static List<string> TablesKeyedByAccount(SqliteConnection connection, SqliteTransaction? transaction = null)
+        {
+            var tables = new List<string>();
+            var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) p " +
+                                  "WHERE m.type = 'table' AND p.name = 'AccountId' ORDER BY m.name;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) tables.Add(reader.GetString(0));
+            return tables;
+        }
+
+        private static IEnumerable<List<long>> Chunks(IReadOnlyList<long> ids, int size)
+        {
+            for (int at = 0; at < ids.Count; at += size)
+                yield return ids.Skip(at).Take(size).ToList();
+        }
+
+        private static string Placeholders(int count)
+            => string.Join(", ", Enumerable.Range(0, count).Select(i => "$p" + i));
 
         /// <summary>The memberships a deletion leaves alone, which it takes out through their own handlers.</summary>
         private static readonly HashSet<string> MembershipTables = new() { "AllianceMembers", "GuildMembers" };

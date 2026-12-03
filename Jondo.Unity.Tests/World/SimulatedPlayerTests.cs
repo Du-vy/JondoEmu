@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using Jondo.Unity.Launcher;
 using Jondo.Unity.Server;
 using Jondo.Unity.Server.Bots;
 using Jondo.Unity.Server.Handlers;
@@ -49,6 +52,56 @@ namespace Jondo.Unity.Tests.World
             Assert.Equal("Jondobot-Hr", SimulatedPlayers.NameOf(200));
             // What an earlier version made them under, still theirs.
             Assert.Equal("JondoBot-001", SimulatedPlayers.LegacyNameOf(1));
+        }
+
+        /// <summary>
+        /// Past the 676 two-letter names the classic system goes on with three letters; the
+        /// random one draws names the client accepts and never says «Jondobot».
+        /// </summary>
+        [Fact]
+        public void The_second_naming_system_draws_valid_names_and_the_classic_one_never_runs_out()
+        {
+            Assert.True(CharacterNames.IsValid(SimulatedPlayers.NameOf(677)));
+            Assert.Equal("Jondobot-Aaa", SimulatedPlayers.NameOf(677));
+            Assert.Equal(SimulatedPlayers.Most,
+                         Enumerable.Range(1, SimulatedPlayers.Most).Select(SimulatedPlayers.NameOf).Distinct().Count());
+
+            var dice = new Random(2026);
+            var names = Enumerable.Range(0, 500).Select(_ => BotNameGenerator.Next(dice)).ToList();
+            Assert.All(names, name =>
+            {
+                Assert.NotNull(name);
+                Assert.True(CharacterNames.IsValid(name), name);
+                Assert.False(name!.Contains("jondo", StringComparison.OrdinalIgnoreCase), name);
+            });
+            Assert.Equal(names.Count, names.Distinct().Count());
+        }
+
+        /// <summary>
+        /// The zone catalogue is read off the real world: several connected outdoor maps per
+        /// subarea, and a zone for every level band from one to two hundred.
+        /// </summary>
+        [Fact]
+        public void Hunting_zones_have_several_maps_and_cover_every_level_band()
+        {
+            if (!File.Exists(Paths.WorldDb)) return;
+            Maps();
+            MobSpawnManager.InitializeAndSpawnAll();
+            Interactives.Initialize();
+
+            var zones = HuntingZones.All;
+            Assert.True(zones.Count > 50, $"{zones.Count} zone(s)");
+            Assert.All(zones, zone =>
+            {
+                Assert.True(zone.Maps.Count >= 4, $"zone {zone.SubAreaId}: {zone.Maps.Count} map(s)");
+                Assert.InRange(zone.Level, 1, 200);
+            });
+            foreach (int level in new[] { 1, 20, 50, 100, 150, 200 })
+            {
+                var zone = HuntingZones.Pick(level, new Random(level));
+                Assert.NotNull(zone);
+                Assert.True(Math.Abs(zone!.Level - level) <= 60, $"level {level}: zone {zone.Level}");
+            }
         }
 
         [Fact]

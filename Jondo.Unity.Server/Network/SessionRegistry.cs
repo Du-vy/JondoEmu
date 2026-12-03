@@ -49,8 +49,11 @@ namespace Jondo.Unity.Server.Network
             {
                 // The SERVER's capacity, which has nothing to do with how many clients a
                 // person opens. Here it had the multi-account launcher's cap -eight- and that is why the whole server
-                // rejected the ninth connection, whatever computer it came from.
-                if (_sessions.Count >= Contract.ClientesEnTotal) return false;
+                // rejected the ninth connection, whatever computer it came from. The operator
+                // may raise it from the window (ServerSettings.MaxPlayers).
+                int most = Jondo.Unity.Server.ServerSettings.Current.MaxPlayers;
+                if (most <= 0) most = Contract.ClientesEnTotal;
+                if (_sessions.Count >= most) return false;
                 return _sessions.TryAdd(session.Id, session);
             }
         }
